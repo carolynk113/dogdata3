@@ -1,0 +1,655 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Dog Submissions — Admin Viewer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root{--bg:#fff;--text:#111;--muted:#6b7280;--line:#e5e7eb;--accent:#334155}
+    html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+    .wrap{max-width:1000px;margin:0 auto;padding:24px}
+    h1{margin:0 0 12px 0;font-size:26px}
+    .toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 20px}
+    select,input{padding:8px 10px;border:1px solid var(--line);border-radius:10px}
+    .grid{display:grid;grid-template-columns:1fr;gap:16px}
+    .card{border:1px solid var(--line);border-radius:14px;padding:14px}
+    .top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    .title{font-weight:700}
+    .meta{color:var(--muted);font-size:13px}
+    .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+    @media (max-width:700px){.fields{grid-template-columns:1fr}}
+    .field label{display:block;font-size:12px;color:var(--muted)}
+    .field div{font-weight:600}
+    .media{display:flex;gap:16px;align-items:flex-start;margin-top:12px}
+    .thumb{max-width:220px;max-height:220px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
+    .files a,.btnchip{display:inline-block;margin:4px 6px 4px 0;padding:6px 10px;border:1px solid var(--line);border-radius:999px;text-decoration:none;background:#f8fafc}
+    .status{padding:2px 8px;border-radius:999px;border:1px solid var(--line);font-size:12px}
+    .pending{background:#fff7ed}
+    .approved{background:#ecfdf5}
+    .rejected{background:#fef2f2}
+    .empty{color:var(--muted);padding:8px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .btn{padding:10px 14px;border-radius:10px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}
+    .btn.gray{background:#64748b;border-color:#64748b}
+    .btn.red{background:#b91c1c;border-color:#b91c1c}
+    .cdr{display:flex;gap:8px;align-items:center;margin-top:10px}
+    .cdr input{min-width:220px}
+    .loadmore{margin:18px 0}
+
+    /* Health results panel */
+    .hr{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px}
+    .hr h3{margin:0 0 8px 0;font-size:16px}
+    .hr-row{display:flex;justify-content:space-between;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:8px;margin:6px 0}
+    .hr-row small{color:var(--muted)}
+    .hr-row .mini{display:flex;gap:8px;align-items:center}
+    .hr .chip{border:1px solid var(--line);border-radius:999px;padding:2px 8px;font-size:12px;background:#f8fafc}
+    .hr details{margin-top:8px}
+    .hr form{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+    .hr .full{grid-column:1/-1}
+    .hr .subtle{color:var(--muted);font-size:12px}
+    @media (max-width:700px){.hr form{grid-template-columns:1fr}}
+    .hr .inline{display:flex;gap:8px;align-items:center}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Dog Submissions — Admin Viewer</h1>
+
+    <div class="toolbar">
+      <label>Status:
+        <select id="statusFilter">
+          <option value="pending" selected>Pending</option>
+          <option value="approved">Approved</option>
+          <option value="rejected">Rejected</option>
+          <option value="all">All</option>
+        </select>
+      </label>
+      <label>Search:
+        <input id="searchBox" placeholder="Registered name, call name">
+      </label>
+    </div>
+
+    <div id="list" class="grid"></div>
+    <div class="loadmore"><button class="btn" id="moreBtn">Load more</button></div>
+  </div>
+
+  <script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+  <script>
+    // Supabase
+    const SUPABASE_URL = "https://oxelgoerobfpgbgvckth.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im94ZWxnb2Vyb2JmcGdiZ3Zja3RoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTcwMDk0NTEsImV4cCI6MjA3MjU4NTQ1MX0.J1f05jjdUjJ21FQaEPIsKZOdZPAp5pf9tYxouJG-ph8";
+    const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const list = document.getElementById('list');
+    const filter = document.getElementById('statusFilter');
+    const search = document.getElementById('searchBox');
+    const moreBtn = document.getElementById('moreBtn');
+
+    let from = 0, size = 12;
+    let currentFilter = filter.value;
+    let currentSearch = "";
+
+    filter.addEventListener('change', () => { currentFilter = filter.value; resetAndLoad(); });
+    let searchTimer;
+    search.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(()=>{ currentSearch = search.value.trim(); resetAndLoad(); }, 300);
+    });
+    function resetAndLoad(){ from = 0; list.innerHTML = ''; load(); }
+
+    function fmt(d){ if(!d) return ''; const x=new Date(d); return x.toLocaleDateString(); }
+    function esc(s){ return (s??'').toString(); }
+    function statusBadge(s){
+      const cls = s==='approved'?'approved':(s==='rejected'?'rejected':'pending');
+      return `<span class="status ${cls}">${s||'pending'}</span>`;
+    }
+    function safeDL(name){ return (name||'file').replace(/[^\w\.-]+/g,'_'); }
+
+    /* ---------------------- HEALTH CONFIG ---------------------- */
+    const HR = {
+      cats: ['hips','elbows','patellas','cardiac','eyes','dna'],
+      hipsGrades: ['Excellent','Good','Fair','Mild Dysplasia','Moderate Dysplasia','Severe Dysplasia'],
+      elbowGrades: ['Normal','Grade 1','Grade 2','Grade 3'],
+      patellaGrades: ['Normal','Grade 1','Grade 2','Grade 3','Grade 4'],
+      cardiacTypes: ['Auscultation','Echo','Other'],
+      cardiacAusc: ['Normal','Murmur 1','Murmur 2','Murmur 3','Murmur 4','Murmur 5','Murmur 6'],
+      eyesTypes: ['CAER','Other']
+    };
+
+    function summarizeHR(hr){
+      switch(hr.category){
+        case 'hips': {
+          const bits = [];
+          if (hr.hips_method === 'PennHIP' && (hr.hips_pennhip_left_di || hr.hips_pennhip_right_di)) {
+            const L = hr.hips_pennhip_left_di!=null ? Number(hr.hips_pennhip_left_di).toFixed(2) : '—';
+            const R = hr.hips_pennhip_right_di!=null ? Number(hr.hips_pennhip_right_di).toFixed(2) : '—';
+            bits.push(`PennHIP — L: ${L}  R: ${R}`);
+          }
+          if (hr.hips_method === 'OFA' && hr.hips_ofa_grade) bits.push(`OFA — ${hr.hips_ofa_grade}`);
+          if (hr.hips_method === 'Other' && hr.hips_other_text) bits.push(`Other — ${hr.hips_other_text}`);
+          return bits.join(' | ') || '—';
+        }
+        case 'elbows': {
+          const L = hr.elbow_left_grade || null;
+          const R = hr.elbow_right_grade || null;
+          if (L || R) return `Left: ${L||'—'} · Right: ${R||'—'}`;
+          if (hr.elbows_method === 'Other' && hr.elbows_other_text) return `Other — ${hr.elbows_other_text}`;
+          return '—';
+        }
+        case 'patellas': {
+          const L = hr.patella_left_grade || null;
+          const R = hr.patella_right_grade || null;
+          if (L || R) return `Left: ${L||'—'} · Right: ${R||'—'}`;
+          if (hr.patellas_method === 'Other' && hr.patellas_other_text) return `Other — ${hr.patellas_other_text}`;
+          return '—';
+        }
+        case 'cardiac': {
+          if (hr.cardiac_type === 'Auscultation' && hr.cardiac_ausc_result) {
+            return hr.cardiac_ausc_result === 'Normal' ? 'Normal' : `Murmur grade ${hr.cardiac_ausc_result.split(' ')[1]}`;
+          }
+          if (hr.cardiac_type === 'Echo' && hr.cardiac_echo_result_text) return hr.cardiac_echo_result_text;
+          if (hr.cardiac_type === 'Other' && hr.cardiac_other_text) return hr.cardiac_other_text;
+          return '—';
+        }
+        case 'eyes': {
+          if (hr.eyes_type === 'CAER') return hr.eyes_result && hr.eyes_result !== 'Normal' ? `CAER — ${hr.eyes_result}` : 'CAER — Normal';
+          if (hr.eyes_type === 'Other' && (hr.eyes_result || hr.eyes_result_text)) return hr.eyes_result || hr.eyes_result_text;
+          return '—';
+        }
+        case 'dna': return hr.dna_summary_text || '—';
+        default: return '—';
+      }
+    }
+
+    async function loadHRList(dogId){
+      const node = document.getElementById(`hr-list-${dogId}`);
+      if (!node) return;
+      const { data, error } = await supabase
+        .from('health_results')
+        .select('*')
+        .eq('dog_id', dogId)
+        .order('category', { ascending: true })
+        .order('test_date', { ascending: false });
+      if (error){ node.innerHTML = `<div class="empty">Error: ${error.message}</div>`; return; }
+      if (!data || !data.length){ node.innerHTML = `<div class="empty">No health results yet.</div>`; return; }
+      node.innerHTML = data.map(hr => `
+        <div class="hr-row" data-hr="${hr.id}">
+          <div>
+            <strong style="text-transform:capitalize">${hr.category}</strong>
+            <small>— ${fmt(hr.test_date)}</small>
+            <div class="subtle">${esc(summarizeHR(hr))}</div>
+            ${(hr.file_paths?.length||0) || (hr.link_urls?.length||0) ? `<div style="margin-top:4px">
+              ${ (hr.file_paths||[]).map((p,i)=>`<span class="chip">File ${i+1}</span>`).join('') }
+              ${ (hr.link_urls||[]).map((u,i)=>`<span class="chip">Link ${i+1}</span>`).join('') }
+            </div>`:''}
+          </div>
+          <div class="mini">
+            <label class="inline"><input type="checkbox" data-action="hr-toggle" ${hr.display_on_card?'checked':''}/> Display</label>
+            <button class="btn gray" data-action="hr-delete">Delete</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderAddHRForm(r){
+      // ✅ Pull ALL attachment types from the submission:
+      const fileJson  = Array.isArray(r.health_files) ? r.health_files : [];             // [{name,mime,b64}, ...]
+      const filePaths = Array.isArray(r.health_file_paths)? r.health_file_paths : [];     // ["https://.../file.pdf", ...]
+      const linkUrls  = Array.isArray(r.health_testing_urls)? r.health_testing_urls : []; // ["https://...", ...]
+
+      const attachBlock = `
+        <div class="full">
+          <div class="subtle">Attach from this submission (optional):</div>
+
+          ${fileJson.length
+            ? `<div style="margin:6px 0">${fileJson.map((f,i)=>`
+                 <label class="inline">
+                   <input type="checkbox" name="hr_file_b64" value="${esc(f.b64)}">
+                   Uploaded file ${i+1}${f.name?` (${esc(f.name)})`:''}
+                 </label>`).join(' ')}
+               </div>`
+            : `<div class="subtle">No JSON uploads in this submission</div>`
+          }
+
+          ${filePaths.length
+            ? `<div style="margin:6px 0">${filePaths.map((p,i)=>`
+                 <label class="inline">
+                   <input type="checkbox" name="hr_file_path" value="${esc(p)}">
+                   File path ${i+1}
+                 </label>`).join(' ')}
+               </div>`
+            : `<div class="subtle">No file paths in this submission</div>`
+          }
+
+          ${linkUrls.length
+            ? `<div style="margin:6px 0">${linkUrls.map((u,i)=>`
+                 <label class="inline">
+                   <input type="checkbox" name="hr_link" value="${esc(u)}">
+                   Link ${i+1}
+                 </label>`).join(' ')}
+               </div>`
+            : `<div class="subtle">No links in this submission</div>`
+          }
+        </div>`;
+
+      return `
+        <details>
+          <summary>Add Health Result</summary>
+          <form class="hr-form" data-dog="${r.id}">
+            <label>Category
+              <select name="category" required>
+                <option value="">—</option>
+                ${HR.cats.map(c=>`<option value="${c}">${c}</option>`).join('')}
+              </select>
+            </label>
+            <label>Test date
+              <input type="date" name="test_date" required>
+            </label>
+
+            <div class="full">
+              <label class="inline"><input type="checkbox" name="display_on_card" checked> Display on dog card</label>
+            </div>
+
+            <!-- Hips -->
+            <div class="full hr-hips hidden">
+              <div class="inline" style="gap:12px;margin:6px 0">
+                <label>Method
+                  <select name="hips_method">
+                    <option value="">—</option>
+                    <option>PennHIP</option>
+                    <option>OFA</option>
+                    <option>Other</option>
+                  </select>
+                </label>
+                <label class="hr-hips-ph hidden">PennHIP L
+                  <input type="number" name="hips_pennhip_left_di" step="0.001" min="0" max="1">
+                </label>
+                <label class="hr-hips-ph hidden">PennHIP R
+                  <input type="number" name="hips_pennhip_right_di" step="0.001" min="0" max="1">
+                </label>
+                <label class="hr-hips-ofa hidden">OFA grade
+                  <select name="hips_ofa_grade">
+                    <option value="">—</option>
+                    ${HR.hipsGrades.map(g=>`<option>${g}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <label class="hr-hips-other hidden">Other (text)
+                <input name="hips_other_text">
+              </label>
+            </div>
+
+            <!-- Elbows -->
+            <div class="full hr-elbows hidden">
+              <div class="inline" style="gap:12px;margin:6px 0">
+                <label>Method
+                  <select name="elbows_method">
+                    <option value="">—</option>
+                    <option>OFA</option>
+                    <option>Other</option>
+                  </select>
+                </label>
+                <label>Left grade
+                  <select name="elbow_left_grade">
+                    <option value="">—</option>
+                    ${HR.elbowGrades.map(g=>`<option>${g}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Right grade
+                  <select name="elbow_right_grade">
+                    <option value="">—</option>
+                    ${HR.elbowGrades.map(g=>`<option>${g}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <label class="hr-elbows-other hidden">Other (text)
+                <input name="elbows_other_text">
+              </label>
+            </div>
+
+            <!-- Patellas -->
+            <div class="full hr-patellas hidden">
+              <div class="inline" style="gap:12px;margin:6px 0">
+                <label>Method
+                  <select name="patellas_method">
+                    <option value="">—</option>
+                    <option>OFA</option>
+                    <option>Other</option>
+                  </select>
+                </label>
+                <label>Left grade
+                  <select name="patella_left_grade">
+                    <option value="">—</option>
+                    ${HR.patellaGrades.map(g=>`<option>${g}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Right grade
+                  <select name="patella_right_grade">
+                    <option value="">—</option>
+                    ${HR.patellaGrades.map(g=>`<option>${g}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <label class="hr-patellas-other hidden">Other (text)
+                <input name="patellas_other_text">
+              </label>
+            </div>
+
+            <!-- Cardiac -->
+            <div class="full hr-cardiac hidden">
+              <div class="inline" style="gap:12px;margin:6px 0">
+                <label>Type
+                  <select name="cardiac_type">
+                    <option value="">—</option>
+                    ${HR.cardiacTypes.map(t=>`<option>${t}</option>`).join('')}
+                  </select>
+                </label>
+                <label class="hr-cardiac-ausc hidden">Auscultation result
+                  <select name="cardiac_ausc_result">
+                    <option value="">—</option>
+                    ${HR.cardiacAusc.map(a=>`<option>${a}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <label class="hr-cardiac-echo hidden">Echo result (text)
+                <input name="cardiac_echo_result_text">
+              </label>
+              <label class="hr-cardiac-other hidden">Other (text)
+                <input name="cardiac_other_text">
+              </label>
+            </div>
+
+            <!-- Eyes -->
+            <div class="full hr-eyes hidden">
+              <div class="inline" style="gap:12px;margin:6px 0">
+                <label>Type
+                  <select name="eyes_type">
+                    <option value="">—</option>
+                    ${HR.eyesTypes.map(t=>`<option>${t}</option>`).join('')}
+                  </select>
+                </label>
+                <label>Result
+                  <input name="eyes_result" placeholder="Normal or brief text">
+                </label>
+              </div>
+              <label>Extra detail (optional)
+                <input name="eyes_result_text">
+              </label>
+            </div>
+
+            <!-- DNA -->
+            <div class="full hr-dna hidden">
+              <label>Summary (optional)
+                <input name="dna_summary_text" placeholder="e.g., Embark panel clear; full report attached">
+              </label>
+            </div>
+
+            ${attachBlock}
+
+            <div class="full">
+              <button type="button" class="btn" data-action="hr-save">Save result</button>
+            </div>
+          </form>
+        </details>
+      `;
+    }
+
+    function toggleBlocks(form){
+      const cat = form.category.value;
+      // hide all
+      form.closest('.hr').querySelectorAll('.hr-hips,.hr-elbows,.hr-patellas,.hr-cardiac,.hr-eyes,.hr-dna').forEach(n=>n.classList.add('hidden'));
+      if (!cat) return;
+      form.closest('.hr').querySelector(`.hr-${cat}`).classList.remove('hidden');
+
+      // hips method toggles
+      if (cat==='hips'){
+        const m = form.hips_method.value;
+        form.closest('.hr').querySelectorAll('.hr-hips-ph,.hr-hips-ofa,.hr-hips-other').forEach(n=>n.classList.add('hidden'));
+        if (m==='PennHIP') form.closest('.hr').querySelectorAll('.hr-hips-ph').forEach(n=>n.classList.remove('hidden'));
+        if (m==='OFA')     form.closest('.hr').querySelectorAll('.hr-hips-ofa').forEach(n=>n.classList.remove('hidden'));
+        if (m==='Other')   form.closest('.hr').querySelector('.hr-hips-other').classList.remove('hidden');
+      }
+      if (cat==='elbows'){
+        const m = form.elbows_method.value;
+        form.closest('.hr').querySelector('.hr-elbows-other').classList.toggle('hidden', m!=='Other');
+      }
+      if (cat==='patellas'){
+        const m = form.patellas_method.value;
+        form.closest('.hr').querySelector('.hr-patellas-other').classList.toggle('hidden', m!=='Other');
+      }
+      if (cat==='cardiac'){
+        const t = form.cardiac_type.value;
+        form.closest('.hr').querySelector('.hr-cardiac-ausc').classList.toggle('hidden', t!=='Auscultation');
+        form.closest('.hr').querySelector('.hr-cardiac-echo').classList.toggle('hidden', t!=='Echo');
+        form.closest('.hr').querySelector('.hr-cardiac-other').classList.toggle('hidden', t!=='Other');
+      }
+    }
+
+    function renderCard(r){
+      const photo = r.photo_b64 ? `<img class="thumb" src="${r.photo_b64}" alt="photo">` : `<div class="empty">No photo</div>`;
+
+      // ✅ Build the attachments block from ALL sources
+      const fileJson  = Array.isArray(r.health_files) ? r.health_files : [];
+      const filePaths = Array.isArray(r.health_file_paths) ? r.health_file_paths : [];
+      const linkUrls  = Array.isArray(r.health_testing_urls) ? r.health_testing_urls : [];
+
+      const fileRows = (fileJson.length || filePaths.length || linkUrls.length)
+        ? [
+            // JSONB uploads (data URLs) — open + download
+            ...fileJson.map((f,i)=>{
+              const href = f.b64 || '#';
+              const dl = safeDL(f.name || `file-${i+1}`);
+              return `
+                <a class="btnchip" href="${href}" target="_blank" rel="noopener">Open file ${i+1}</a>
+                <a class="btnchip" href="${href}" download="${dl}">Download</a>
+              `;
+            }),
+            // Stored file paths
+            ...filePaths.map((p,i)=>`<a class="btnchip" href="${p}" target="_blank" rel="noopener">Open file ${i+1 + fileJson.length}</a>`),
+            // Plain URLs
+            ...linkUrls.map((u,i)=>`<a class="btnchip" href="${u}" target="_blank" rel="noopener">Open link ${i+1}</a>`)
+          ].join("")
+        : `<div class="empty">No health files</div>`;
+
+      const cdrInput = `
+        <div class="cdr">
+          <label for="cdr-${r.id}">CDR #</label>
+          <input id="cdr-${r.id}" name="cdr" value="${esc(r.dog_cdr_number)||''}" placeholder="CDR-0001">
+          <button class="btn gray" data-action="save-cdr">Save CDR</button>
+          <button class="btn" data-action="approve-cdr">Save CDR & Approve</button>
+        </div>`;
+
+      return `
+        <div class="card" data-id="${r.id}" data-status="${r.status||'pending'}">
+          <div class="top">
+            <div>
+              <div class="title">${esc(r.dog_registered_name) || '(no registered name)'}</div>
+              <div class="meta">Call name: ${esc(r.call_name) || '—'} · ${esc(r.breeder_name)||''}</div>
+            </div>
+            <div class="badge">${statusBadge(r.status)}</div>
+          </div>
+
+          <div class="fields">
+            <div class="field"><label>Sex</label><div>${esc(r.sex) || '—'}</div></div>
+            <div class="field"><label>Date of Whelp</label><div>${esc(r.dog_dob) || '—'}</div></div>
+            <div class="field"><label>Breed/Mix</label><div>${esc(r.breed_mix) || '—'}</div></div>
+            <div class="field"><label>Color/Coat</label><div>${esc(r.color_label) || '—'}</div></div>
+          </div>
+
+          <div class="media">
+            ${photo}
+            <div style="flex:1">
+              <div><strong>Health files:</strong></div>
+              ${fileRows}
+              ${cdrInput}
+            </div>
+          </div>
+
+          <div class="hr">
+            <h3>Health Results</h3>
+            <div id="hr-list-${r.id}"><div class="subtle">Loading…</div></div>
+            <div class="hr-add">
+              ${renderAddHRForm(r)}
+            </div>
+          </div>
+
+          <div class="controls">
+            <button class="btn" data-action="approve">Approve</button>
+            <button class="btn red" data-action="reject">Reject</button>
+          </div>
+        </div>`;
+    }
+
+    // Save/Approve/Reject + Health handlers
+    list.addEventListener('change', (e)=>{
+      const form = e.target.closest('.hr-form');
+      if (!form) return;
+      if (e.target.name==='category' || e.target.name==='hips_method' || e.target.name==='elbows_method' || e.target.name==='patellas_method' || e.target.name==='cardiac_type'){
+        toggleBlocks(form);
+      }
+    });
+
+    list.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-action],input[data-action]');
+      if (!btn) return;
+
+      const card = btn.closest('.card');
+      const id = card?.getAttribute('data-id');
+
+      // Health saves/toggles/deletes
+      if (btn.dataset.action === 'hr-save'){
+        const form = btn.closest('.hr-form');
+        const dogId = form.dataset.dog;
+        const fd = new FormData(form);
+        const cat = fd.get('category'); const test_date = fd.get('test_date');
+        if (!cat || !test_date){ alert('Pick a category and test date.'); return; }
+
+        // Gather attachments from all sources:
+        const file_paths = [...form.querySelectorAll('input[name="hr_file_path"]:checked')].map(x=>x.value);
+        // JSONB data-URL uploads → store as link_urls so they open on breeder page
+        const file_data_urls = [...form.querySelectorAll('input[name="hr_file_b64"]:checked')].map(x=>x.value);
+        const link_urls  = [
+          ...[...form.querySelectorAll('input[name="hr_link"]:checked')].map(x=>x.value),
+          ...file_data_urls
+        ];
+
+        const p_json = {
+          dog_id: dogId,
+          category: cat,
+          test_date,
+          display_on_card: fd.get('display_on_card') !== null,
+          file_paths, link_urls
+        };
+
+        // Category-specific fields
+        if (cat==='hips'){
+          p_json.hips_method = fd.get('hips_method') || null;
+          if (p_json.hips_method==='PennHIP'){
+            const L = fd.get('hips_pennhip_left_di'); const R = fd.get('hips_pennhip_right_di');
+            p_json.hips_pennhip_left_di  = L? Number(L) : null;
+            p_json.hips_pennhip_right_di = R? Number(R) : null;
+          } else if (p_json.hips_method==='OFA'){
+            p_json.hips_ofa_grade = fd.get('hips_ofa_grade') || null;
+          } else if (p_json.hips_method==='Other'){
+            p_json.hips_other_text = fd.get('hips_other_text') || null;
+          }
+        }
+        if (cat==='elbows'){
+          p_json.elbows_method    = fd.get('elbows_method') || null;
+          p_json.elbow_left_grade = fd.get('elbow_left_grade') || null;
+          p_json.elbow_right_grade= fd.get('elbow_right_grade') || null;
+          if (p_json.elbows_method==='Other') p_json.elbows_other_text = fd.get('elbows_other_text') || null;
+        }
+        if (cat==='patellas'){
+          p_json.patellas_method     = fd.get('patellas_method') || null;
+          p_json.patella_left_grade  = fd.get('patella_left_grade') || null;
+          p_json.patella_right_grade = fd.get('patella_right_grade') || null;
+          if (p_json.patellas_method==='Other') p_json.patellas_other_text = fd.get('patellas_other_text') || null;
+        }
+        if (cat==='cardiac'){
+          p_json.cardiac_type = fd.get('cardiac_type') || null;
+          if (p_json.cardiac_type==='Auscultation') p_json.cardiac_ausc_result = fd.get('cardiac_ausc_result') || null;
+          if (p_json.cardiac_type==='Echo')         p_json.cardiac_echo_result_text = fd.get('cardiac_echo_result_text') || null;
+          if (p_json.cardiac_type==='Other')        p_json.cardiac_other_text = fd.get('cardiac_other_text') || null;
+        }
+        if (cat==='eyes'){
+          p_json.eyes_type = fd.get('eyes_type') || null;
+          p_json.eyes_result = fd.get('eyes_result') || null;
+          p_json.eyes_result_text = fd.get('eyes_result_text') || null;
+        }
+        if (cat==='dna'){
+          p_json.dna_summary_text = fd.get('dna_summary_text') || null;
+        }
+
+        const { error } = await supabase.rpc('add_health_result', { p_json });
+        if (error){ alert('Save failed: ' + error.message); return; }
+        await loadHRList(dogId);
+        alert('Saved.');
+        return;
+      }
+
+      if (btn.dataset.action === 'hr-toggle'){
+        const row = btn.closest('.hr-row');
+        const hrId = row?.getAttribute('data-hr');
+        const checked = btn.checked;
+        const { error } = await supabase.rpc('set_health_display', { p_id: hrId, p_display: checked });
+        if (error){ alert('Update failed: '+error.message); btn.checked = !checked; return; }
+        return;
+      }
+
+      if (btn.dataset.action === 'hr-delete'){
+        if (!confirm('Delete this result?')) return;
+        const row = btn.closest('.hr-row');
+        const hrId = row?.getAttribute('data-hr');
+        const { error } = await supabase.rpc('delete_health_result', { p_id: hrId });
+        if (error){ alert('Delete failed: '+error.message); return; }
+        row.remove();
+        return;
+      }
+
+      // Existing CDR/Approve/Reject actions
+      const cdrField = card.querySelector('input[name="cdr"]');
+      const newCDR = cdrField ? (cdrField.value || '').trim() : "";
+
+      if (btn.dataset.action === 'save-cdr' || btn.dataset.action === 'approve-cdr') {
+        const { error: cErr } = await supabase.rpc('set_submission_cdr', { p_id: id, p_cdr: newCDR || null });
+        if (cErr) { alert('Save CDR failed: ' + cErr.message); return; }
+      }
+
+      if (btn.dataset.action === 'approve' || btn.dataset.action === 'approve-cdr') {
+        const { error } = await supabase.rpc('set_submission_status', { p_id: id, p_status: 'approved' });
+        if (error) { alert('Approve failed: ' + error.message); return; }
+        card.querySelector('.badge').innerHTML = statusBadge('approved');
+        card.dataset.status = 'approved';
+        if (currentFilter !== 'all' && currentFilter !== 'approved') card.remove();
+        return;
+      }
+
+      if (btn.dataset.action === 'reject') {
+        const { error } = await supabase.rpc('set_submission_status', { p_id: id, p_status: 'rejected' });
+        if (error) { alert('Reject failed: ' + error.message); return; }
+        card.querySelector('.badge').innerHTML = statusBadge('rejected');
+        card.dataset.status = 'rejected';
+        if (currentFilter !== 'all' && currentFilter !== 'rejected') card.remove();
+        return;
+      }
+    });
+
+    async function load(){
+      let q = supabase.from('dog_submissions').select('*').order('created_at', { ascending: false }).range(from, from + size - 1);
+      if (currentFilter !== 'all') q = q.eq('status', currentFilter);
+      if (currentSearch) q = q.or(`dog_registered_name.ilike.%${currentSearch}%,call_name.ilike.%${currentSearch}%`);
+      const { data, error } = await q;
+      if (error) { list.insertAdjacentHTML('beforeend', `<div class="empty">Error: ${error.message}</div>`); return; }
+      if (!data || !data.length) { if (from===0) list.innerHTML = `<div class="empty">No submissions.</div>`; return; }
+      list.insertAdjacentHTML('beforeend', data.map(renderCard).join(''));
+      data.forEach(r => loadHRList(r.id));          // load health lists
+      document.querySelectorAll('.hr-form').forEach(f=>toggleBlocks(f)); // set initial blocks
+      from += size;
+    }
+
+    moreBtn.addEventListener('click', load);
+    load();
+  </script>
+</body>
+</html>
